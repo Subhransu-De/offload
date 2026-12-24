@@ -14,6 +14,7 @@ variable "region" {
   default = "ap-south-1"
 }
 variable "project" { type = string }
+variable "instance_type" { type = string }
 variable "job" { type = string }
 variable "source_ip" { type = string }
 variable "public_key" { type = string }
@@ -62,7 +63,7 @@ resource "aws_security_group" "worker" {
 resource "aws_launch_template" "worker" {
   name_prefix   = "offload-"
   image_id      = nonsensitive(data.aws_ssm_parameter.ubuntu.value)
-  instance_type = "m6a.2xlarge"
+  instance_type = var.instance_type
   network_interfaces {
     associate_public_ip_address = true
     delete_on_termination       = true
@@ -125,7 +126,7 @@ resource "aws_ec2_fleet" "worker" {
       for_each = toset(data.aws_subnets.default.ids)
       content {
         subnet_id     = override.value
-        instance_type = "m6a.2xlarge"
+        instance_type = var.instance_type
       }
     }
   }

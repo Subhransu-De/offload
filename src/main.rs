@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{SecondsFormat, Utc};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use std::{
     fs,
     net::Ipv4Addr,
@@ -11,8 +11,34 @@ use std::{
 };
 mod source;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum Size {
+    /// 4 vCPUs, 16 GiB RAM.
+    Small,
+    /// 8 vCPUs, 32 GiB RAM.
+    Medium,
+    /// 16 vCPUs, 64 GiB RAM.
+    Large,
+    /// 32 vCPUs, 128 GiB RAM.
+    Xl,
+}
+
+impl Size {
+    fn instance_type(self) -> &'static str {
+        match self {
+            Self::Small => "m6a.xlarge",
+            Self::Medium => "m6a.2xlarge",
+            Self::Large => "m6a.4xlarge",
+            Self::Xl => "m6a.8xlarge",
+        }
+    }
+}
+
 #[derive(Parser)]
-#[command(version, about = "Run a disposable, status-only build on AWS Spot")]
+#[command(
+    version,
+    about = "Run a command on a temporary Spot worker and report the result"
+)]
 struct Cli {
     #[command(subcommand)]
     action: Action,
@@ -31,6 +57,9 @@ enum Action {
         include: Vec<PathBuf>,
         #[arg(long, default_value = "ap-south-1")]
         region: String,
+        /// Worker CPU and memory.
+        #[arg(long, value_enum, default_value = "medium")]
+        size: Size,
         /// AWS fleet expiry in minutes from submission, including provisioning.
         #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(i64).range(5..=60))]
         minutes: i64,
@@ -200,8 +229,11 @@ fn status(home: &Path) -> Result<()> {
             ],
         )?;
         println!(
-            "{job} project={} region={region} instance={} volumes={disks} deadline={}",
+            "{job} project={} region={region} type={} instance={} volumes={disks} deadline={}",
             config["project"],
+            config["instance_type"]
+                .as_str()
+                .unwrap_or(Size::Medium.instance_type()),
             if states.is_empty() { "none" } else { &states },
             config["deadline"]
         );
@@ -324,7 +356,7 @@ fn execute(dir: &Path, region: &str, job: &str, command: &[String], archive: &Pa
 fn main() -> Result<()> {
     let home = home()?;
     fs::create_dir_all(&home)?;
-    let (project, include, region, minutes, dry_run, command) = match Cli::parse().action {
+    let (project, include, region, size, minutes, dry_run, command) = match Cli::parse().action {
         Action::Status => return status(&home),
         Action::Cleanup { job } => {
             ensure!(label(&job) && job.starts_with("job-"), "invalid job ID");
@@ -338,10 +370,11 @@ fn main() -> Result<()> {
             project,
             include,
             region,
+            size,
             minutes,
             dry_run,
             command,
-        } => (project, include, region, minutes, dry_run, command),
+        } => (project, include, region, size, minutes, dry_run, command),
     };
     ensure!(
         label(&project) && label(&region),
@@ -350,6 +383,10 @@ fn main() -> Result<()> {
     ensure!(
         matches!(command[0].as_str(), "cargo" | "mvn"),
         "supported tools: cargo, mvn"
+    );
+    let instance_type = size.instance_type();
+    println!(
+        "Worker: {size:?} ({instance_type}), region {region}, deadline in {minutes} minutes from submission"
     );
     let input = tempfile::tempdir_in(&home)?;
     source::pack(&include, input.path(), dry_run)?;
@@ -386,7 +423,10 @@ fn main() -> Result<()> {
     tf(dir, "init")?;
     let deadline = (Utc::now() + chrono::Duration::minutes(minutes))
         .to_rfc3339_opts(SecondsFormat::Secs, true);
-    let vars = serde_json::json!({"project":project,"job":job,"region":region,"deadline":deadline,"source_ip":ip.to_string(),"public_key":pk.trim()});
+    let vars = serde_json::json!({
+        "project": project, "job": job, "region": region, "instance_type": instance_type,
+        "deadline": deadline, "source_ip": ip.to_string(), "public_key": pk.trim()
+    });
     fs::write(dir.join("job.auto.tfvars.json"), serde_json::to_vec(&vars)?)?;
     // Keep the archive in the recoverable job directory if the controller dies.
     let archive = dir.join("input.tgz");
@@ -403,6 +443,30 @@ fn main() -> Result<()> {
     }
     println!("Terraform cleanup complete");
     result
+}
+#[test]
+fn worker_sizes_are_bounded_and_default_to_medium() {
+    let args = ["offload", "run", "--project", "demo", "--include", "src"];
+    let parse = |flags: &[&str]| {
+        Cli::try_parse_from(
+            args.into_iter()
+                .chain(flags.iter().copied())
+                .chain(["--", "cargo", "test"]),
+        )
+    };
+    for (flags, expected) in [
+        (&[][..], "m6a.2xlarge"),
+        (&["--size", "small"], "m6a.xlarge"),
+        (&["--size", "medium"], "m6a.2xlarge"),
+        (&["--size", "large"], "m6a.4xlarge"),
+        (&["--size", "xl"], "m6a.8xlarge"),
+    ] {
+        let Action::Run { size, .. } = parse(flags).unwrap().action else {
+            panic!("expected run")
+        };
+        assert_eq!(size.instance_type(), expected);
+    }
+    assert!(parse(&["--size", "m6a.16xlarge"]).is_err());
 }
 #[test]
 fn clients_require_an_isolated_profile() {

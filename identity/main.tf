@@ -91,8 +91,11 @@ resource "aws_iam_policy" "cli" {
         Resource = "${local.ec2}:instance/*"
         Condition = {
           # Fleet validates RunInstances before applying market selection or worker tags.
-          StringEquals = { "ec2:InstanceType" = "m6a.2xlarge", "ec2:MetadataHttpTokens" = "required" }
-          ArnLike      = { "ec2:LaunchTemplate" = "${local.ec2}:launch-template/*" }
+          StringEquals = {
+            "ec2:InstanceType"       = ["m6a.xlarge", "m6a.2xlarge", "m6a.4xlarge", "m6a.8xlarge"]
+            "ec2:MetadataHttpTokens" = "required"
+          }
+          ArnLike = { "ec2:LaunchTemplate" = "${local.ec2}:launch-template/*" }
         }
       },
       {
