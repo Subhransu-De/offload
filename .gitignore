@@ -1,0 +1,15 @@
+/target/
+.terraform/
+*.tfstate*
+*.tfvars*
+*.tfplan
+.env*
+credentials
+/identity/*
+!/identity/main.tf
+!/identity/.terraform.lock.hcl
+*.pem
+*.key
+*.gpg
+*.tfplan.*
+*.log
